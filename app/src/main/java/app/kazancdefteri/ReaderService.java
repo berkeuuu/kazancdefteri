@@ -162,6 +162,7 @@ public class ReaderService extends AccessibilityService {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(navTicker);
         hideNav();
+        hideAsk();
         removeOverlay();
         if (instance == this) {
             instance = null;
@@ -174,6 +175,7 @@ public class ReaderService extends AccessibilityService {
         handler.removeCallbacks(ticker);
         handler.removeCallbacks(navTicker);
         hideNav();
+        hideAsk();
         removeOverlay();
         if (instance == this) {
             instance = null;
@@ -1019,13 +1021,259 @@ public class ReaderService extends AccessibilityService {
                             : "Konum alınamadı: GPS konumu gelmedi.", true);
                     return;
                 }
-                if (saveLocation(bkey, l)) {
-                    dbg("Konum kaydedildi (doğruluk " + Math.round(l.getAccuracy()) + " m).", true);
+                afterDelivery(bkey, l);
+            }
+        });
+    }
+
+    // --- Konum doğrulama: kayıtlı konumu olan binada teslimden sonra "Konum doğru muydu?" sorusu ---
+    private View askView = null;
+    private String askKey = null;
+    private android.location.Location askLoc = null;
+    private final Runnable askTimeout = new Runnable() {
+        @Override
+        public void run() {
+            // Cevap gelmediyse eskisi gibi ortalamaya ekle
+            answerAsk('Y', true);
+        }
+    };
+
+    /** Teslim anındaki konum geldi: gerekiyorsa sor, gerekmiyorsa eskisi gibi kaydet. */
+    private void afterDelivery(String bkey, android.location.Location l) {
+        double[] here = new double[]{l.getLatitude(), l.getLongitude()};
+        double[] ver = loadVerified(bkey);
+        if (ver != null) {
+            double d = NavHelper.dist(ver, here);
+            if (d <= 150.0) {
+                // Doğrulanmış bina: konum kilitli, ortalama alınmaz
+                dbg("Doğrulanmış konumda teslim (" + Math.round(d) + " m), konum değişmedi.", false);
+                return;
+            }
+            showAsk(bkey, l, "Doğrulanmış konumdan " + Math.round(d) + " m uzaktasın.");
+            return;
+        }
+        double[] kc = loadCoord(bkey);
+        if (kc == null) {
+            // İlk teslimat: soracak kayıtlı konum yok
+            if (saveLocation(bkey, l)) {
+                dbg("Konum kaydedildi (ilk teslimat, doğruluk " + Math.round(l.getAccuracy()) + " m).", true);
+            } else {
+                dbg("Konum kaydı yazılamadı.", true);
+            }
+            return;
+        }
+        double d = NavHelper.dist(new double[]{kc[0], kc[1]}, here);
+        showAsk(bkey, l, "Kayıtlı konum (" + (int) kc[2] + " teslimat) buraya " + Math.round(d) + " m.");
+    }
+
+    private void showAsk(String bkey, android.location.Location l, String info) {
+        if (askView != null) {
+            answerAsk('Y', true);
+        }
+        askKey = bkey;
+        askLoc = l;
+        try {
+            if (wm == null) {
+                wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            }
+            LinearLayout box = new LinearLayout(this);
+            box.setOrientation(LinearLayout.VERTICAL);
+            box.setPadding(dp(16), dp(14), dp(16), dp(14));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setColor(0xF2202124);
+            bg.setCornerRadius(dp(18));
+            bg.setStroke(dp(2), 0xFFFFC400);
+            box.setBackground(bg);
+            box.setElevation(dp(8));
+
+            TextView t = new TextView(this);
+            t.setText("Konum doğru muydu?");
+            t.setTextColor(Color.WHITE);
+            t.setTextSize(18);
+            t.setGravity(Gravity.CENTER);
+            box.addView(t);
+
+            TextView s = new TextView(this);
+            s.setText(info + "\nEvet: doğrula ve kilitle · Yakın: ortalamaya devam · Hayır: buradaki konumu kaydet");
+            s.setTextColor(0xFFCFCFCF);
+            s.setTextSize(12);
+            s.setGravity(Gravity.CENTER);
+            s.setPadding(0, dp(4), 0, dp(10));
+            box.addView(s);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(askBtn("Evet", 0xFF2E7D32, 'E'), askBtnLp());
+            row.addView(askBtn("Yakın", 0xFFF9A825, 'Y'), askBtnLp());
+            row.addView(askBtn("Hayır", 0xFFC62828, 'H'), askBtnLp());
+            box.addView(row);
+
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.CENTER;
+            lp.x = 0;
+            lp.y = 0;
+            lp.horizontalMargin = 0.04f;
+            wm.addView(box, lp);
+            askView = box;
+            handler.removeCallbacks(askTimeout);
+            handler.postDelayed(askTimeout, 60000L);
+        } catch (Exception e) {
+            askView = null;
+            answerAsk('Y', true);
+        }
+    }
+
+    private LinearLayout.LayoutParams askBtnLp() {
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        p.setMargins(dp(4), 0, dp(4), 0);
+        return p;
+    }
+
+    private Button askBtn(String text, int color, final char ans) {
+        Button b = new Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setTextSize(16);
+        b.setTextColor(Color.WHITE);
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color);
+        g.setCornerRadius(dp(14));
+        b.setBackground(g);
+        b.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                answerAsk(ans, false);
+            }
+        });
+        return b;
+    }
+
+    private void hideAsk() {
+        handler.removeCallbacks(askTimeout);
+        if (askView != null) {
+            try {
+                wm.removeView(askView);
+            } catch (Exception e) {
+                // zaten kalkmış
+            }
+            askView = null;
+        }
+    }
+
+    /** E: doğrula, Y: ortalamaya ekle, H: eski noktaları sil, buradaki konumla yeniden başla. */
+    private void answerAsk(char ans, boolean auto) {
+        hideAsk();
+        String bkey = askKey;
+        android.location.Location l = askLoc;
+        askKey = null;
+        askLoc = null;
+        if (bkey == null || l == null) {
+            return;
+        }
+        SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
+        try {
+            if (ans == 'E') {
+                double[] ver = loadVerified(bkey);
+                if (ver == null) {
+                    double[] kc = loadCoord(bkey);
+                    if (kc == null) {
+                        kc = new double[]{l.getLatitude(), l.getLongitude(), 1};
+                    }
+                    org.json.JSONObject o = new org.json.JSONObject();
+                    o.put("la", kc[0]);
+                    o.put("lo", kc[1]);
+                    o.put("t", System.currentTimeMillis());
+                    np.edit().putString("ver_" + bkey, o.toString()).remove("pend_" + bkey).apply();
+                    dbg("Konum doğrulandı ✓ Navi'ye Git artık bu noktaya gider.", true);
+                } else {
+                    dbg("Doğrulanmış konum korundu ✓", true);
+                }
+            } else if (ans == 'H') {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("la", l.getLatitude());
+                o.put("lo", l.getLongitude());
+                o.put("ac", (double) l.getAccuracy());
+                o.put("t", System.currentTimeMillis());
+                JSONArray fresh = new JSONArray();
+                fresh.put(o);
+                np.edit().putString("loc_" + bkey, fresh.toString())
+                        .remove("ver_" + bkey).remove("pend_" + bkey).apply();
+                dbg("Eski konum silindi, buradaki konum kaydedildi (doğruluk "
+                        + Math.round(l.getAccuracy()) + " m).", true);
+            } else {
+                boolean wasVer = np.contains("ver_" + bkey);
+                if (wasVer && !auto) {
+                    // Doğrulanmış konum "yakın" denirse kilit açılır, ortalamaya geri dönülür
+                    np.edit().remove("ver_" + bkey).apply();
+                }
+                if (wasVer && auto) {
+                    dbg("Cevap verilmedi, doğrulanmış konum korundu.", false);
+                } else if (saveLocation(bkey, l)) {
+                    dbg((auto ? "Cevap verilmedi, " : "")
+                            + "konum ortalamaya eklendi (doğruluk " + Math.round(l.getAccuracy()) + " m).", !auto);
                 } else {
                     dbg("Konum kaydı yazılamadı.", true);
                 }
             }
-        });
+        } catch (Exception e) {
+            dbg("Konum kaydı yazılamadı.", true);
+        }
+    }
+
+    /** Doğrulanmış konum {lat, lon}; yoksa null. */
+    private double[] loadVerified(String bkey) {
+        try {
+            String v = getSharedPreferences("nav", MODE_PRIVATE).getString("ver_" + bkey, null);
+            if (v == null) {
+                return null;
+            }
+            org.json.JSONObject o = new org.json.JSONObject(v);
+            return new double[]{o.getDouble("la"), o.getDouble("lo")};
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // --- Doğrulanmış konuma gidilirken ekranda büyük, silik bir tik ---
+    private void showTick() {
+        try {
+            if (wm == null) {
+                wm = (WindowManager) getSystemService(WINDOW_SERVICE);
+            }
+            final TextView tv = new TextView(this);
+            tv.setText("✓");
+            tv.setTextSize(220);
+            tv.setTextColor(0xFF2E7D32);
+            tv.setGravity(Gravity.CENTER);
+            tv.setAlpha(0.45f);
+            WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT);
+            lp.gravity = Gravity.CENTER;
+            wm.addView(tv, lp);
+            tv.animate().alpha(0f).setStartDelay(1600).setDuration(900).withEndAction(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        wm.removeView(tv);
+                    } catch (Exception e) {
+                        // zaten kalkmış
+                    }
+                }
+            }).start();
+        } catch (Exception e) {
+            // gösterilemediyse önemli değil
+        }
     }
 
     private interface LocCb {
@@ -1160,6 +1408,16 @@ public class ReaderService extends AccessibilityService {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /** Navi için bina konumu: {lat, lon, nokta sayısı, doğrulandı(1/0)}; doğrulanmış konum öncelikli. */
+    private double[] naviCoord(String bkey) {
+        double[] v = loadVerified(bkey);
+        if (v != null) {
+            return new double[]{v[0], v[1], 0, 1};
+        }
+        double[] kc = loadCoord(bkey);
+        return kc == null ? null : new double[]{kc[0], kc[1], kc[2], 0};
     }
 
     /** Binanın kayıtlı noktalarının ortası: {lat, lon, nokta sayısı}; yoksa null. */
@@ -1303,7 +1561,7 @@ public class ReaderService extends AccessibilityService {
             toast("Adres okunamadı.");
             return;
         }
-        final double[] kc = q.bkey.length() > 0 ? loadCoord(q.bkey) : null;
+        final double[] kc = q.bkey.length() > 0 ? naviCoord(q.bkey) : null;
         // Yerel adres veritabanı (OpenStreetMap): sadece güvenli ve tek yerde toplanan eşleşme ilk yol olur
         AddrMatch.Result gr = null;
         try {
@@ -1317,7 +1575,7 @@ public class ReaderService extends AccessibilityService {
             q.kinds.add(0, Character.valueOf('G'));
         }
         if (kc != null) {
-            q.texts.add(0, "Kayıtlı konum (" + (int) kc[2] + " teslimat)");
+            q.texts.add(0, kc[3] > 0 ? "Doğrulanmış konum ✓" : "Kayıtlı konum (" + (int) kc[2] + " teslimat)");
             q.kinds.add(0, Character.valueOf('K'));
         }
         int n = q.texts.size();
@@ -1357,6 +1615,9 @@ public class ReaderService extends AccessibilityService {
         boolean opened;
         if (q.kinds.get(idx).charValue() == 'K' && kc != null) {
             opened = NavHelper.openCoord(getApplicationContext(), kc[0], kc[1], fresh);
+            if (opened && kc[3] > 0) {
+                showTick();
+            }
         } else if (q.kinds.get(idx).charValue() == 'G' && gc != null) {
             opened = NavHelper.openCoord(getApplicationContext(), gc[0], gc[1], fresh);
         } else {
