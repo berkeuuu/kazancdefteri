@@ -449,12 +449,24 @@ public class MainActivity extends Activity {
             return n;
         }
 
+        /** Öğrenilmiş bina/site adı sayısı. */
+        @JavascriptInterface
+        public int nameCount() {
+            int n = 0;
+            for (String k : getSharedPreferences("nav", MODE_PRIVATE).getAll().keySet()) {
+                if (k.startsWith("bn_")) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
         @JavascriptInterface
         public void clearLocations() {
             SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
             SharedPreferences.Editor ed = np.edit();
             for (String k : new ArrayList<String>(np.getAll().keySet())) {
-                if (k.startsWith("loc_") || k.startsWith("ver_") || k.startsWith("pend_")) {
+                if (k.startsWith("loc_") || k.startsWith("ver_") || k.startsWith("pend_") || k.startsWith("bn_")) {
                     ed.remove(k);
                 }
             }

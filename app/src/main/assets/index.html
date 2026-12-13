@@ -1555,8 +1555,10 @@ input[type="checkbox"] { width: 24px; height: 24px; flex: none; accent-color: va
     var st = 'none', n = 0, dg = '', nv = 0;
     try { st = A.locationState(); n = A.locCount(); dg = A.locDebug(); } catch (e) { /* eski sürüm */ }
     try { nv = A.verCount(); } catch (e) { nv = 0; }
+    var nn = 0;
+    try { nn = A.nameCount(); } catch (e) { nn = 0; }
     var t = st === 'all' ? 'Konum izni tamam (her zaman).' : (st === 'fg' ? 'Konum izni var ama sadece uygulama açıkken. "Konum iznini aç"a basıp "Her zaman izin ver"i seç.' : 'Konum izni kapalı. Teslimat konumunu kaydetmek için "Konum iznini aç"a bas.');
-    locInfo.textContent = t + ' Konumu kayıtlı bina: ' + n + ' (doğrulanmış ✓ ' + nv + ').' + (dg ? ' Son teslim kaydı: ' + dg : ' Henüz teslim ekranı görülmedi.');
+    locInfo.textContent = t + ' Konumu kayıtlı bina: ' + n + ' (doğrulanmış ✓ ' + nv + '). Öğrenilen bina/site adı: ' + nn + '.' + (dg ? ' Son teslim kaydı: ' + dg : ' Henüz teslim ekranı görülmedi.');
   }
   window.updateLocInfo = updateLocInfo;
 

@@ -488,6 +488,91 @@ public final class NavHelper {
         return join(out) + " " + district;
     }
 
+    // ------------------------------------------------------------------ bina / site adı
+
+    /** Ad sonekleri: yazılış -> standart hali (anahtar için). */
+    private static final String[][] NAME_SUFFIX = {
+            {"sitesi", "sitesi"}, {"site", "sitesi"}, {"sit", "sitesi"},
+            {"apartmani", "apartmani"}, {"apartman", "apartmani"}, {"apt", "apartmani"}, {"ap", "apartmani"},
+            {"konutlari", "konutlari"}, {"konutu", "konutlari"}, {"konut", "konutlari"},
+            {"evleri", "evleri"}, {"residence", "rezidans"}, {"rezidans", "rezidans"}, {"rezidance", "rezidans"},
+            {"koleji", "koleji"}, {"kolej", "koleji"}, {"okulu", "okulu"}, {"lisesi", "lisesi"},
+            {"ilkokulu", "ilkokulu"}, {"ortaokulu", "ortaokulu"}, {"hastanesi", "hastanesi"},
+            {"plaza", "plaza"}, {"lojmanlari", "lojmanlari"}, {"lojmani", "lojmanlari"}, {"yurdu", "yurdu"},
+            {"otel", "oteli"}, {"oteli", "oteli"}, {"pansiyon", "pansiyonu"}, {"pansiyonu", "pansiyonu"}
+    };
+    /** Ad olamayacak kelimeler (adres parçaları ve genel sözcükler). */
+    private static final HashSet<String> NAME_STOP = new HashSet<String>(Arrays.asList(
+            "mahallesi", "mahalle", "mah", "mh", "m", "caddesi", "cadde", "cad", "cd", "c", "sokak", "sokagi", "sok",
+            "sk", "s", "bulvari", "bulvar", "blv", "bulv", "yolu", "cikmazi", "no", "bina", "kat", "daire", "d", "blok",
+            "blogu", "ve", "ile", "yani", "karsisi", "yani", "arkasi", "yaninda", "karsisinda", "arkasinda", "icinde",
+            "eski", "yeni", "adres", "tarifi", "zil", "kapi", "bandirma", "balikesir", "giris", "the", "a", "b"));
+    private static final Pattern NAME_TOKEN = Pattern.compile("[\\p{L}\\p{N}]+");
+
+    /** Bina/site adı bulunursa {gösterim, anahtar1, anahtar2...}; yoksa null. Örn. "Saltanatlı Sitesi" -> saltanatlisitesi. */
+    public static String[] buildingName(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String[] parts = raw.replace('\n', ' ').split("[,|;()]");
+        for (String part : parts) {
+            ArrayList<String> toks = new ArrayList<String>();
+            Matcher m = NAME_TOKEN.matcher(part);
+            while (m.find()) {
+                toks.add(m.group());
+            }
+            for (int i = 0; i < toks.size(); i++) {
+                String f = fold(toks.get(i));
+                String std = null;
+                for (String[] sx : NAME_SUFFIX) {
+                    if (sx[0].equals(f)) {
+                        std = sx[1];
+                        break;
+                    }
+                }
+                if (std == null || i == 0) {
+                    continue;
+                }
+                ArrayList<String> nm = new ArrayList<String>();
+                for (int j = i - 1; j >= 0 && nm.size() < 3; j--) {
+                    String t = toks.get(j);
+                    String tf = fold(t);
+                    if (tf.matches(".*\\d.*") || NAME_STOP.contains(tf) || tf.length() < 2) {
+                        break;
+                    }
+                    nm.add(0, t);
+                }
+                if (nm.isEmpty()) {
+                    continue;
+                }
+                StringBuilder show = new StringBuilder();
+                for (String t : nm) {
+                    show.append(t).append(' ');
+                }
+                show.append(toks.get(i));
+                // [0] gösterim, [1..] anahtarlar: en uzundan (en belirgin) en kısaya.
+                // "Hamit Kaplan Saltanatlı Sitesi" yazılsa da "Saltanatlı Sitesi" anahtarı ortak kalır.
+                ArrayList<String> out = new ArrayList<String>();
+                out.add(show.toString());
+                for (int a = 0; a < nm.size(); a++) {
+                    StringBuilder k = new StringBuilder();
+                    for (int b = a; b < nm.size(); b++) {
+                        k.append(key(nm.get(b)));
+                    }
+                    k.append(std);
+                    if (k.length() >= 6) {
+                        out.add(k.toString());
+                    }
+                }
+                if (out.size() < 2) {
+                    continue;
+                }
+                return out.toArray(new String[0]);
+            }
+        }
+        return null;
+    }
+
     // ------------------------------------------------------------------ kayıtlı teslimat konumları
 
     /** İki nokta arası metre ([lat, lon] dizileri). */
