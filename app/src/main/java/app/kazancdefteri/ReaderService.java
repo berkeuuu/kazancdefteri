@@ -1010,6 +1010,7 @@ public class ReaderService extends AccessibilityService {
             return;
         }
         final String bkey = q.bkey;
+        indexName(addr, bkey);
         grabLocation(new LocCb() {
             @Override
             public void got(android.location.Location l) {
@@ -1419,6 +1420,80 @@ public class ReaderService extends AccessibilityService {
         }
     }
 
+    // --- Bina/site adı modu: "Saltanatlı Sitesi", "Dilber Apt." gibi adlar teslim edilen binalarla eşleştirilir ---
+
+    /** Teslim edilen adresteki bina adını bu binaya bağlar (aynı ad birden fazla binada olabilir, en fazla 8). */
+    private void indexName(String addr, String bkey) {
+        String[] nm = NavHelper.buildingName(addr);
+        if (nm == null || bkey == null || bkey.length() == 0) {
+            return;
+        }
+        try {
+            SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
+            SharedPreferences.Editor ed = np.edit();
+            for (int i = 1; i < nm.length; i++) {
+                JSONArray arr = new JSONArray(np.getString("bn_" + nm[i], "[]"));
+                boolean has = false;
+                for (int j = 0; j < arr.length(); j++) {
+                    if (bkey.equals(arr.getString(j))) {
+                        has = true;
+                    }
+                }
+                if (has) {
+                    continue;
+                }
+                arr.put(bkey);
+                if (arr.length() > 8) {
+                    JSONArray cut = new JSONArray();
+                    for (int j = arr.length() - 8; j < arr.length(); j++) {
+                        cut.put(arr.get(j));
+                    }
+                    arr = cut;
+                }
+                ed.putString("bn_" + nm[i], arr.toString());
+            }
+            ed.apply();
+        } catch (Exception e) {
+            // önemli değil
+        }
+    }
+
+    /**
+     * Adresteki bina adı daha önce teslim edilen bir binaya aitse oranın konumu:
+     * {lat, lon, bina sayısı}; ad bilinmiyorsa ya da aynı ad birbirinden uzak yerlerdeyse (belirsiz) null.
+     */
+    private double[] nameCoord(String[] nm) {
+        if (nm == null) {
+            return null;
+        }
+        try {
+            SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
+            for (int i = 1; i < nm.length; i++) {
+                JSONArray arr = new JSONArray(np.getString("bn_" + nm[i], "[]"));
+                ArrayList<double[]> pts = new ArrayList<double[]>();
+                for (int j = 0; j < arr.length(); j++) {
+                    double[] c = naviCoord(arr.getString(j));
+                    if (c != null) {
+                        pts.add(new double[]{c[0], c[1]});
+                    }
+                }
+                if (pts.isEmpty()) {
+                    continue;
+                }
+                double[] m = NavHelper.medoid(pts);
+                for (double[] p : pts) {
+                    if (NavHelper.dist(m, p) > 250.0) {
+                        return null; // aynı ad farklı yerlerde (ör. birden fazla TOKİ): ada güvenme
+                    }
+                }
+                return new double[]{m[0], m[1], pts.size()};
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
+
     /** Navi için bina konumu: {lat, lon, nokta sayısı, doğrulandı(1/0)}; doğrulanmış konum öncelikli. */
     private double[] naviCoord(String bkey) {
         double[] v = loadVerified(bkey);
@@ -1524,7 +1599,7 @@ public class ReaderService extends AccessibilityService {
     private void commitLearn() {
         handler.removeCallbacks(navCommit);
         // Kayıtlı konum (K) ve veritabanı (G) kendi başına güvenilir: sokak için "öğrenilen yol" olarak yazılmaz
-        if (pendKey != null && pendKey.length() > 0 && pendKind != 'K' && pendKind != 'G') {
+        if (pendKey != null && pendKey.length() > 0 && pendKind != 'K' && pendKind != 'G' && pendKind != 'N') {
             getSharedPreferences("nav", MODE_PRIVATE).edit()
                     .putString("k_" + pendKey, String.valueOf(pendKind)).apply();
         }
@@ -1583,6 +1658,28 @@ public class ReaderService extends AccessibilityService {
             q.texts.add(0, "Adres veritabanı: " + gr.desc);
             q.kinds.add(0, Character.valueOf('G'));
         }
+        // Bina adı modu: bu binanın kendi kaydı yoksa adresteki site/apartman adına bakılır.
+        // Karşılaştırma koordinatla yapılır, numarayla değil: eski-yeni numara farkı (720 / 13022) tek başına sayılmaz.
+        double[] ncTmp = null;
+        String[] nm = NavHelper.buildingName(addr);
+        if (kc == null) {
+            ncTmp = nameCoord(nm);
+        }
+        final double[] nc = ncTmp;
+        if (nc != null) {
+            boolean agree = gc != null && NavHelper.dist(gc, new double[]{nc[0], nc[1]}) <= 300.0;
+            String lbl = "Bina adı: " + nm[0] + " (teslimattan bilinen)";
+            if (agree || gc == null) {
+                // Veritabanı yoksa ya da ikisi aynı yeri gösteriyorsa ad öncelikli değil ama ilk sıralarda
+                int at = agree ? 1 : 0;
+                q.texts.add(at, lbl);
+                q.kinds.add(at, Character.valueOf('N'));
+            } else {
+                // Veritabanının bulduğu yer bina adının yerinden çok uzak: bariz yanlış, ad baz alınır
+                q.texts.add(0, lbl);
+                q.kinds.add(0, Character.valueOf('N'));
+            }
+        }
         if (kc != null) {
             q.texts.add(0, kc[3] > 0 ? "Doğrulanmış konum ✓" : "Kayıtlı konum (" + (int) kc[2] + " teslimat)");
             q.kinds.add(0, Character.valueOf('K'));
@@ -1595,7 +1692,7 @@ public class ReaderService extends AccessibilityService {
             navAddr = addr;
             navLong = 0;
             navStart = 0;
-            String lk = kc != null || gc != null ? "" : getSharedPreferences("nav", MODE_PRIVATE).getString("k_" + q.key, "");
+            String lk = kc != null || gc != null || nc != null ? "" : getSharedPreferences("nav", MODE_PRIVATE).getString("k_" + q.key, "");
             if (lk.length() == 1) {
                 int ix = q.kinds.indexOf(Character.valueOf(lk.charAt(0)));
                 if (ix >= 0) {
@@ -1627,6 +1724,8 @@ public class ReaderService extends AccessibilityService {
             if (opened && kc[3] > 0) {
                 showTick();
             }
+        } else if (q.kinds.get(idx).charValue() == 'N' && nc != null) {
+            opened = NavHelper.openCoord(getApplicationContext(), nc[0], nc[1], fresh);
         } else if (q.kinds.get(idx).charValue() == 'G' && gc != null) {
             opened = NavHelper.openCoord(getApplicationContext(), gc[0], gc[1], fresh);
         } else {
