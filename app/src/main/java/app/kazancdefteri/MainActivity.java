@@ -466,7 +466,7 @@ public class MainActivity extends Activity {
             SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
             SharedPreferences.Editor ed = np.edit();
             for (String k : new ArrayList<String>(np.getAll().keySet())) {
-                if (k.startsWith("loc_") || k.startsWith("ver_") || k.startsWith("pend_") || k.startsWith("bn_") || k.startsWith("nv_")) {
+                if (k.startsWith("loc_") || k.startsWith("ver_") || k.startsWith("pend_") || k.startsWith("bn_") || k.startsWith("nv_") || k.startsWith("sus_")) {
                     ed.remove(k);
                 }
             }

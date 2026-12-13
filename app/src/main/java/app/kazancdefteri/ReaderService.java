@@ -1010,6 +1010,7 @@ public class ReaderService extends AccessibilityService {
             return;
         }
         final String bkey = q.bkey;
+        final NavHelper.Query dq = q;
         indexName(addr, bkey);
         grabLocation(new LocCb() {
             @Override
@@ -1022,7 +1023,7 @@ public class ReaderService extends AccessibilityService {
                             : "Konum alınamadı: GPS konumu gelmedi.", true);
                     return;
                 }
-                afterDelivery(bkey, l);
+                afterDelivery(bkey, l, dq);
             }
         });
     }
@@ -1050,9 +1051,40 @@ public class ReaderService extends AccessibilityService {
     };
 
     /** Teslim anındaki konum geldi: gerekiyorsa sor, gerekmiyorsa eskisi gibi kaydet. */
-    private void afterDelivery(String bkey, android.location.Location l) {
+    private void afterDelivery(String bkey, android.location.Location l, NavHelper.Query q) {
         double[] here = new double[]{l.getLatitude(), l.getLongitude()};
         double[] ver = loadVerified(bkey);
+        SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
+        if (ver != null && np.contains("sus_" + bkey)) {
+            // Doğrulanmış konum "sorunlu" işaretlenmişti: gerçek teslim yeri ölçülür
+            double d = NavHelper.dist(ver, here);
+            if (d <= 30.0) {
+                np.edit().remove("sus_" + bkey).apply();
+                dbg("Doğrulanmış konum aslında doğruymuş (" + Math.round(d) + " m), sorun işareti kalktı ✓", true);
+                return;
+            }
+            if (l.getAccuracy() <= 30f) {
+                saveVerified(bkey, here, l.getAccuracy());
+                dbg("Sorunlu konum düzeltildi: teslim ettiğin yer doğrulandı ✓ (eskisi " + Math.round(d) + " m uzaktaydı).", true);
+                return;
+            }
+            // GPS zayıf: kendi başına karar verme, sor
+            showAsk(bkey, l, "Sorunlu işaretlenen konum buraya " + Math.round(d) + " m. GPS doğruluğu "
+                    + Math.round(l.getAccuracy()) + " m.", false);
+            return;
+        }
+        if (ver == null) {
+            double[] g = autoPoint(q);
+            if (g != null) {
+                double dg = NavHelper.dist(g, here);
+                if (dg <= 50.0 && l.getAccuracy() <= 40f) {
+                    // Adres sorunsuz ayıklandı, harita aynı yeri buldu ve teslim de orada yapıldı: sormadan doğrula
+                    saveVerified(bkey, g, 0f);
+                    dbg("Otomatik doğrulandı ✓ (adres, harita ve teslim yeri uyuştu, " + Math.round(dg) + " m).", true);
+                    return;
+                }
+            }
+        }
         if (ver != null) {
             double d = NavHelper.dist(ver, here);
             if (d <= 150.0) {
@@ -1073,8 +1105,90 @@ public class ReaderService extends AccessibilityService {
         showAsk(bkey, l, "Kayıtlı konum (" + (int) kc[2] + " teslimat) buraya " + Math.round(d) + " m.", false);
     }
 
+    /**
+     * Otomatik doğrulama için haritadaki kesin nokta: adres veritabanında sokak + no + mahalle birebir
+     * eşleşmiş ve tek yerde toplanmışsa; değilse null.
+     */
+    private double[] autoPoint(NavHelper.Query q) {
+        if (q == null || q.strK.length() == 0 || q.no.length() == 0 || q.mahK.length() == 0) {
+            return null;
+        }
+        try {
+            AddrMatch.Result r = AddrDb.find(getApplicationContext(), q);
+            if (r != null && r.auto && r.conf >= 87) {
+                return new double[]{r.lat, r.lon};
+            }
+        } catch (Exception e) {
+            return null;
+        }
+        return null;
+    }
+
+    /** Binayı verilen noktada doğrular; kayıtlı noktalar da bu noktayla yeniden başlar, sorun işareti kalkar. */
+    private void saveVerified(String bkey, double[] p, float ac) {
+        try {
+            org.json.JSONObject v = new org.json.JSONObject();
+            v.put("la", p[0]);
+            v.put("lo", p[1]);
+            v.put("t", System.currentTimeMillis());
+            JSONArray pts = new JSONArray();
+            pts.put(pointJson(p[0], p[1], ac));
+            getSharedPreferences("nav", MODE_PRIVATE).edit()
+                    .putString("ver_" + bkey, v.toString())
+                    .putString("loc_" + bkey, pts.toString())
+                    .remove("pend_" + bkey).remove("sus_" + bkey).apply();
+        } catch (Exception e) {
+            // aşağıda dbg ile bildirilir
+        }
+    }
+
+    // --- Doğrulanmış adreste uzun basış: "Sorun mu var?" ---
+    private String susAddr = null;
+    private String susBkey = null;
+    private String susAsked = "";
+    private final Runnable susTimeout = new Runnable() {
+        @Override
+        public void run() {
+            answerSus('H');
+        }
+    };
+
+    private void showSus(String addr, String bkey) {
+        if (askKey != null) {
+            askTimeout.run(); // bekleyen teslim sorusu varsayılanla kapanır
+        }
+        susAddr = addr;
+        susBkey = bkey;
+        showCard("Doğrulanmış konumda sorun mu var?",
+                "Evet: başka yolla açarım, teslim ettiğin yer yeni konum olur · Hayır: sadece başka yolla aç",
+                new Object[][]{
+                        {"Evet, sorunlu", Integer.valueOf(0xFFC62828), Character.valueOf('E')},
+                        {"Hayır", Integer.valueOf(0xFF455A64), Character.valueOf('H')}},
+                3);
+    }
+
+    private void answerSus(char ans) {
+        hideAsk();
+        String a = susAddr;
+        String b = susBkey;
+        susAddr = null;
+        susBkey = null;
+        if (a == null) {
+            return;
+        }
+        susAsked = a;
+        if (ans == 'E' && b != null) {
+            getSharedPreferences("nav", MODE_PRIVATE).edit()
+                    .putLong("sus_" + b, System.currentTimeMillis()).apply();
+            toast("Sorunlu işaretlendi. Teslim edince bulunduğun yer kaydedilecek.");
+            goNavi(false); // doğrulanmış konum artık sonda: ilk sıradaki diğer yol açılır
+            return;
+        }
+        goNavi(true);
+    }
+
     /** Soru kartı: başlık, açıklama ve yan yana düğmeler ({yazı, renk, cevap}). */
-    private void showCard(String title, String info, Object[][] btns, final boolean stage2) {
+    private void showCard(String title, String info, Object[][] btns, final int stage) {
         hideAsk();
         try {
             if (wm == null) {
@@ -1109,7 +1223,7 @@ public class ReaderService extends AccessibilityService {
             row.setOrientation(LinearLayout.HORIZONTAL);
             for (Object[] b : btns) {
                 row.addView(askBtn((String) b[0], ((Integer) b[1]).intValue(),
-                        ((Character) b[2]).charValue(), stage2), askBtnLp());
+                        ((Character) b[2]).charValue(), stage), askBtnLp());
             }
             box.addView(row);
 
@@ -1124,10 +1238,12 @@ public class ReaderService extends AccessibilityService {
             wm.addView(box, lp);
             askView = box;
             handler.removeCallbacks(askTimeout);
-            handler.postDelayed(askTimeout, 60000L);
+            handler.postDelayed(stage == 3 ? susTimeout : askTimeout, stage == 3 ? 20000L : 60000L);
         } catch (Exception e) {
             askView = null;
-            if (stage2) {
+            if (stage == 3) {
+                answerSus('H');
+            } else if (stage == 2) {
                 answerPlace('M');
             } else {
                 answerAsk('Y', true);
@@ -1153,7 +1269,7 @@ public class ReaderService extends AccessibilityService {
                         {"Evet", Integer.valueOf(0xFF2E7D32), Character.valueOf('E')},
                         {"Yakın", Integer.valueOf(0xFFF9A825), Character.valueOf('Y')},
                         {"Hayır", Integer.valueOf(0xFFC62828), Character.valueOf('H')}},
-                false);
+                1);
     }
 
     private LinearLayout.LayoutParams askBtnLp() {
@@ -1162,7 +1278,7 @@ public class ReaderService extends AccessibilityService {
         return p;
     }
 
-    private Button askBtn(String text, int color, final char ans, final boolean stage2) {
+    private Button askBtn(String text, int color, final char ans, final int stage) {
         Button b = new Button(this);
         b.setText(text);
         b.setAllCaps(false);
@@ -1175,7 +1291,9 @@ public class ReaderService extends AccessibilityService {
         b.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (stage2) {
+                if (stage == 3) {
+                    answerSus(ans);
+                } else if (stage == 2) {
                     answerPlace(ans);
                 } else {
                     answerAsk(ans, false);
@@ -1187,6 +1305,7 @@ public class ReaderService extends AccessibilityService {
 
     private void hideAsk() {
         handler.removeCallbacks(askTimeout);
+        handler.removeCallbacks(susTimeout);
         if (askView != null) {
             try {
                 wm.removeView(askView);
@@ -1264,7 +1383,7 @@ public class ReaderService extends AccessibilityService {
                     new Object[][]{
                             {"Harita", Integer.valueOf(0xFF1565C0), Character.valueOf('M')},
                             {"Bulunduğum yer", Integer.valueOf(0xFF2E7D32), Character.valueOf('B')}},
-                    true);
+                    2);
             return;
         }
         clearAsk();
@@ -1279,7 +1398,7 @@ public class ReaderService extends AccessibilityService {
                 JSONArray fresh = new JSONArray();
                 fresh.put(o);
                 np.edit().putString("loc_" + bkey, fresh.toString())
-                        .remove("ver_" + bkey).remove("pend_" + bkey).apply();
+                        .remove("ver_" + bkey).remove("pend_" + bkey).remove("sus_" + bkey).apply();
                 dbg("Eski konum silindi, buradaki konum kaydedildi (doğruluk "
                         + Math.round(l.getAccuracy()) + " m).", true);
                 return;
@@ -1292,7 +1411,7 @@ public class ReaderService extends AccessibilityService {
             }
             if (wasVer) {
                 // Doğrulanmış konum "yakın" denirse kilit açılır, ortalamaya geri dönülür
-                np.edit().remove("ver_" + bkey).apply();
+                np.edit().remove("ver_" + bkey).remove("sus_" + bkey).apply();
             }
             if (saveLocation(bkey, l)) {
                 dbg((auto ? "Cevap verilmedi, " : "")
@@ -1324,17 +1443,8 @@ public class ReaderService extends AccessibilityService {
             what = "bulunduğun yer";
         }
         try {
-            SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
-            org.json.JSONObject v = new org.json.JSONObject();
-            v.put("la", p[0]);
-            v.put("lo", p[1]);
-            v.put("t", System.currentTimeMillis());
             // Kayıtlı noktalar da doğrulanan yerle başlar: ileride "Yakın" denirse ortalama buradan devam eder
-            JSONArray pts = new JSONArray();
-            pts.put(pointJson(p[0], p[1], ans == 'M' && map != null ? 0f : l.getAccuracy()));
-            np.edit().putString("ver_" + bkey, v.toString())
-                    .putString("loc_" + bkey, pts.toString())
-                    .remove("pend_" + bkey).apply();
+            saveVerified(bkey, p, ans == 'M' && map != null ? 0f : l.getAccuracy());
             dbg("Konum doğrulandı ✓ (" + what + "). Navi'ye Git artık buraya gider.", true);
         } catch (Exception e) {
             dbg("Konum kaydı yazılamadı.", true);
@@ -1817,9 +1927,19 @@ public class ReaderService extends AccessibilityService {
                 q.kinds.add(0, Character.valueOf('N'));
             }
         }
-        if (kc != null) {
+        boolean sus = kc != null && kc[3] > 0
+                && getSharedPreferences("nav", MODE_PRIVATE).contains("sus_" + q.bkey);
+        if (kc != null && !sus) {
             q.texts.add(0, kc[3] > 0 ? "Doğrulanmış konum ✓" : "Kayıtlı konum (" + (int) kc[2] + " teslimat)");
             q.kinds.add(0, Character.valueOf('K'));
+        } else if (sus) {
+            // Sorunlu işaretli doğrulanmış konum en sona: önce diğer yollar denenir
+            q.texts.add("Doğrulanmış konum (sorunlu işaretli)");
+            q.kinds.add(Character.valueOf('K'));
+        }
+        if (longPress && kc != null && kc[3] > 0 && !sus && !addr.equals(susAsked) && q.texts.size() > 1) {
+            showSus(addr, q.bkey);
+            return;
         }
         int n = q.texts.size();
         if (!addr.equals(navAddr)) {
@@ -1858,7 +1978,7 @@ public class ReaderService extends AccessibilityService {
         boolean opened;
         if (q.kinds.get(idx).charValue() == 'K' && kc != null) {
             opened = NavHelper.openCoord(getApplicationContext(), kc[0], kc[1], fresh);
-            if (opened && kc[3] > 0) {
+            if (opened && kc[3] > 0 && !sus) {
                 showTick();
             }
         } else if (q.kinds.get(idx).charValue() == 'N' && nc != null) {
