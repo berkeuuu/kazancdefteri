@@ -1030,6 +1030,7 @@ public class ReaderService extends AccessibilityService {
     private View askView = null;
     private String askKey = null;
     private android.location.Location askLoc = null;
+    private boolean askFirst = false;
     private final Runnable askTimeout = new Runnable() {
         @Override
         public void run() {
@@ -1049,29 +1050,26 @@ public class ReaderService extends AccessibilityService {
                 dbg("Doğrulanmış konumda teslim (" + Math.round(d) + " m), konum değişmedi.", false);
                 return;
             }
-            showAsk(bkey, l, "Doğrulanmış konumdan " + Math.round(d) + " m uzaktasın.");
+            showAsk(bkey, l, "Doğrulanmış konumdan " + Math.round(d) + " m uzaktasın.", false);
             return;
         }
         double[] kc = loadCoord(bkey);
         if (kc == null) {
-            // İlk teslimat: soracak kayıtlı konum yok
-            if (saveLocation(bkey, l)) {
-                dbg("Konum kaydedildi (ilk teslimat, doğruluk " + Math.round(l.getAccuracy()) + " m).", true);
-            } else {
-                dbg("Konum kaydı yazılamadı.", true);
-            }
+            // İlk teslimat: şu anki konum binanın yeri mi diye sor
+            showAsk(bkey, l, "Bu binaya ilk teslimat (GPS doğruluğu " + Math.round(l.getAccuracy()) + " m).", true);
             return;
         }
         double d = NavHelper.dist(new double[]{kc[0], kc[1]}, here);
-        showAsk(bkey, l, "Kayıtlı konum (" + (int) kc[2] + " teslimat) buraya " + Math.round(d) + " m.");
+        showAsk(bkey, l, "Kayıtlı konum (" + (int) kc[2] + " teslimat) buraya " + Math.round(d) + " m.", false);
     }
 
-    private void showAsk(String bkey, android.location.Location l, String info) {
+    private void showAsk(String bkey, android.location.Location l, String info, boolean first) {
         if (askView != null) {
             answerAsk('Y', true);
         }
         askKey = bkey;
         askLoc = l;
+        askFirst = first;
         try {
             if (wm == null) {
                 wm = (WindowManager) getSystemService(WINDOW_SERVICE);
@@ -1087,14 +1085,16 @@ public class ReaderService extends AccessibilityService {
             box.setElevation(dp(8));
 
             TextView t = new TextView(this);
-            t.setText("Konum doğru muydu?");
+            t.setText(first ? "Şu an binanın önünde misin?" : "Konum doğru muydu?");
             t.setTextColor(Color.WHITE);
             t.setTextSize(18);
             t.setGravity(Gravity.CENTER);
             box.addView(t);
 
             TextView s = new TextView(this);
-            s.setText(info + "\nEvet: doğrula ve kilitle · Yakın: ortalamaya devam · Hayır: buradaki konumu kaydet");
+            s.setText(info + (first
+                    ? "\nEvet: bu nokta doğrulanır · Yakın: kaydet, ortalama alınır · Hayır: kaydetme"
+                    : "\nEvet: doğrula ve kilitle · Yakın: ortalamaya devam · Hayır: buradaki konumu kaydet"));
             s.setTextColor(0xFFCFCFCF);
             s.setTextSize(12);
             s.setGravity(Gravity.CENTER);
@@ -1170,13 +1170,22 @@ public class ReaderService extends AccessibilityService {
         hideAsk();
         String bkey = askKey;
         android.location.Location l = askLoc;
+        boolean first = askFirst;
         askKey = null;
         askLoc = null;
+        askFirst = false;
         if (bkey == null || l == null) {
             return;
         }
         SharedPreferences np = getSharedPreferences("nav", MODE_PRIVATE);
         try {
+            if (first && ans == 'H') {
+                dbg("Konum kaydedilmedi (binanın önünde değildin).", true);
+                return;
+            }
+            if (first && ans == 'E') {
+                saveLocation(bkey, l);
+            }
             if (ans == 'E') {
                 double[] ver = loadVerified(bkey);
                 if (ver == null) {
@@ -1251,13 +1260,13 @@ public class ReaderService extends AccessibilityService {
             tv.setTextColor(0xFF2E7D32);
             tv.setGravity(Gravity.CENTER);
             tv.setAlpha(0.45f);
+            // Tam ekran değil, sadece tik boyutunda (tam ekran kaplama güvenlik taramasında şüpheli görünür)
             WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                    WindowManager.LayoutParams.MATCH_PARENT,
-                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
+                    WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
                     PixelFormat.TRANSLUCENT);
             lp.gravity = Gravity.CENTER;
             wm.addView(tv, lp);
