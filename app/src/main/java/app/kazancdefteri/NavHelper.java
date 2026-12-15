@@ -41,6 +41,13 @@ public final class NavHelper {
     private static final Pattern NO_COLON = Pattern.compile("^no:(\\d+)(/\\d+)?$");
     private static final Pattern DIGITS = Pattern.compile("^\\d+$");
     private static final Pattern BLOK_NUM = Pattern.compile("\\bblok\\s*/?\\s*(\\d+[A-Za-z]?)", FLAGS);
+    /** "1017 Sokak 11", "Hamit Kaplan Cd. 5A", "Sk, 11/3": sokak türünden hemen sonra gelen bina no. */
+    private static final Pattern AFTER_TYPE = Pattern.compile(
+            "\\b(Sokak|Sokağı|Sokagi|Sok|Sk|Cadde|Caddesi|Cad|Cd|Bulvarı|Bulvari|Bulvar|Blv|Bulv)\\b\\.?\\s*,?\\s*(\\d{1,4}[\\p{L}]?)(?:\\s*/\\s*\\d+)?(?![\\p{N}])",
+            FLAGS);
+    /** "Numara 11", "Numara:11", "N:11", "N.11". */
+    private static final Pattern NUMARA = Pattern.compile(
+            "\\b(?:Numara|Nu|N)\\s*[:.]?\\s*(\\d{1,4}[\\p{L}]?)(?:\\s*/\\s*\\d+)?(?![\\p{N}])", FLAGS);
     private static final Pattern NUM_LETTER = Pattern.compile("^(\\d+)[A-Za-z]$");
 
     private static final HashSet<String> TYPES = new HashSet<String>(Arrays.asList(
@@ -222,6 +229,18 @@ public final class NavHelper {
             if (mn.find()) {
                 number = mn.group(1);
                 left = left.substring(0, mn.start()).trim();
+            } else {
+                Matcher mu = NUMARA.matcher(left);
+                Matcher ma = AFTER_TYPE.matcher(left);
+                if (mu.find() && !mu.group().trim().matches("(?i)^n\\s*\\d.*")) {
+                    // "N 11" gibi ayraçsız tek harf sayılmaz (sokak adıyla karışabilir)
+                    number = mu.group(1);
+                    left = left.substring(0, mu.start()).trim();
+                } else if (ma.find()) {
+                    number = ma.group(2);
+                    // tür kelimesi kalır, numara çıkarılır
+                    left = (left.substring(0, ma.start(2)) + " " + left.substring(ma.end())).trim();
+                }
             }
         }
         int sl = number.indexOf('/');
@@ -258,6 +277,7 @@ public final class NavHelper {
         if (street.isEmpty()) {
             q.add(mahalleStr + (number.length() > 0 ? " No " + number : "") + " " + district, 'B');
             q.key = key(mahalleStr);
+            q.bkey = fallbackBkey(q.key, number, raw);
             return q;
         }
 
@@ -365,7 +385,7 @@ public final class NavHelper {
         }
 
         q.key = key(mahalleStr + " " + join(name));
-        q.bkey = number.length() > 0 ? q.key + "_" + key(number) : "";
+        q.bkey = fallbackBkey(q.key, number, raw);
         q.mahK = key(mahalleStr.replaceAll("(?i)\\s*mahallesi\\s*$", ""));
         q.strK = key(join(name));
         String ftp = fold(type);
@@ -486,6 +506,38 @@ public final class NavHelper {
         }
         out.addAll(c);
         return join(out) + " " + district;
+    }
+
+    /**
+     * Bina kimliği. Bina no varsa sokak + no (eskisiyle aynı, kayıtlar korunur).
+     * Yoksa: adreste site/apartman adı varsa sokak + ad; o da yoksa adresin tamamı (kat/daire/tarif hariç).
+     * Böylece numarasız adreste de konum kaydedilir; aynı adres tekrar gelince bulunur.
+     */
+    static String fallbackBkey(String streetKey, String number, String raw) {
+        if (number != null && number.length() > 0) {
+            return streetKey + "_" + key(number);
+        }
+        String[] nm = buildingName(raw);
+        if (nm != null && nm.length > 1) {
+            return streetKey + "_bn_" + nm[nm.length - 1];
+        }
+        if (raw == null) {
+            return "";
+        }
+        String left = raw.replace('\n', ' ');
+        int bar = left.indexOf('|');
+        if (bar >= 0) {
+            left = left.substring(0, bar);
+        }
+        left = KAT_DAIRE.matcher(left).replaceAll(" ");
+        String k = key(left);
+        if (k.length() < 8) {
+            return "";
+        }
+        if (k.length() > 60) {
+            k = k.substring(0, 60);
+        }
+        return "ad_" + k;
     }
 
     // ------------------------------------------------------------------ bina / site adı
